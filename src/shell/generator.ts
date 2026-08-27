@@ -1,11 +1,14 @@
 import type { SupportedShell } from "../core/types.js";
 
+// Emits the shell function that wraps the acre binary. It reads the directive file we leave behind,
+// which is the only way a child process can move its parent shell.
 export function generateShellIntegration(shell: SupportedShell): string {
   if (shell === "fish") return fishIntegration();
   if (shell === "powershell") return powershellIntegration();
   return posixIntegration(shell);
 }
 
+// Completions all shell out to `acre __complete`, so the candidate list lives in one place.
 export function generateCompletion(shell: SupportedShell): string {
   if (shell === "fish") {
     return [
@@ -46,6 +49,7 @@ export function generateCompletion(shell: SupportedShell): string {
   ].join("\n");
 }
 
+// bash and zsh share everything here. Written as a template literal, so mind the escaping.
 function posixIntegration(shell: "bash" | "zsh"): string {
   const completion = generateCompletion(shell);
   return `# Acre shell integration for ${shell}.
@@ -117,6 +121,7 @@ ${completion}
 `;
 }
 
+// fish isn't POSIX, so the whole thing is written out again rather than shimmed.
 function fishIntegration(): string {
   return `# Acre shell integration for fish.
 # Add with: acre shell init fish | source
@@ -175,6 +180,7 @@ ${generateCompletion("fish")}
 `;
 }
 
+// No mktemp, so a guid names the file, and $LASTEXITCODE has to be set by hand on every path.
 function powershellIntegration(): string {
   return `# Acre shell integration for PowerShell.
 $script:AcreExecutable = if ($env:ACRE_EXECUTABLE) { $env:ACRE_EXECUTABLE } else { (Get-Command acre -CommandType Application -ErrorAction SilentlyContinue).Source }

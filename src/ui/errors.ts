@@ -2,8 +2,10 @@ import type { CommandContext } from "../core/types.js";
 import { AcreError, isAcreError } from "../core/errors.js";
 import { Renderer } from "./renderer.js";
 
+// The single exit path for every failure, and it returns the code the process should exit with.
 export function renderFailure(context: CommandContext, error: unknown): number {
   const renderer = new Renderer(context);
+  // Wrap anything unexpected, so even a bug comes out in the right shape with the right exit code.
   const acreError = isAcreError(error)
     ? error
     : new AcreError("ACRE_INTERNAL", error instanceof Error ? error.message : "Acre failed unexpectedly.", 1, {}, error);
@@ -20,6 +22,7 @@ export function renderFailure(context: CommandContext, error: unknown): number {
   } else {
     renderer.error(`<bold><red>${renderer.value(acreError.message)}</red></bold>`);
     renderDetails(renderer, acreError);
+    // Stack traces only under --verbose. They're noise to everyone who isn't debugging Acre.
     if (context.global.verbose && acreError.causeValue instanceof Error) {
       renderer.error("");
       renderer.error(`<dim>${renderer.value(acreError.causeValue.stack ?? acreError.causeValue.message)}</dim>`);
@@ -28,6 +31,7 @@ export function renderFailure(context: CommandContext, error: unknown): number {
   return acreError.exitCode;
 }
 
+// Turns the structured details on an error into the next thing the user should try.
 function renderDetails(renderer: Renderer, error: AcreError): void {
   const suggestions = error.details.suggestions;
   if (Array.isArray(suggestions) && suggestions.length > 0) {
@@ -40,6 +44,7 @@ function renderDetails(renderer: Renderer, error: AcreError): void {
     renderer.error("");
     for (const match of matches) renderer.error(`  <blue>${renderer.value(String(match))}</blue>`);
   }
+  // Two errors where the fix is a single command, so print the exact line to run.
   if (error.code === "ACRE_TARGET_NOT_FOUND") {
     const selector = String(error.details.selector ?? "branch");
     renderer.error("");
