@@ -1,9 +1,12 @@
 export type SupportedShell = "bash" | "zsh" | "fish" | "powershell";
 export type OutputMode = "human" | "json";
+// untrusted means a cross-repo PR. That code never gets pooled for reuse.
 export type TrustLevel = "trusted" | "untrusted";
 export type TargetKind = "worktree" | "local-branch" | "remote-branch" | "pull-request" | "new-branch";
+// external is a worktree the user made themselves. Acre tracks it but won't destroy it.
 export type WorkspaceOwnership = "acre" | "external";
 export type WorkspaceStatus = "active" | "idle" | "retained" | "broken";
+// warm/cold is about whether the cache roots are populated. ready means the required ones all are.
 export type EnvironmentState = "ready" | "warm" | "cold" | "unknown";
 
 export interface GlobalOptions {
@@ -62,9 +65,12 @@ export interface GitWorktree {
   readonly bare: boolean;
   readonly locked: boolean;
   readonly lockReason?: string;
+  // git kept the record, but the directory is gone.
   readonly prunable: boolean;
   readonly pruneReason?: string;
+  // git lists the main worktree first, which is the only way we know.
   readonly isMain: boolean;
+  // Not from git. We stat the path ourselves, see withExistence.
   readonly exists: boolean;
 }
 
@@ -86,9 +92,11 @@ export interface PullRequestTarget {
   readonly headRefName: string;
   readonly headOid: string;
   readonly repository: string;
+  // A fork. The head is code we didn't write, which is what drives the trust level.
   readonly crossRepository: boolean;
 }
 
+// What a selector resolved to, before any workspace exists for it.
 export interface ResolvedTarget {
   readonly kind: TargetKind;
   readonly displayName: string;
@@ -111,12 +119,15 @@ export interface EcosystemDefinition {
   readonly seedFiles: readonly string[];
 }
 
+// What this repo needs installed, worked out from the files in the tree.
 export interface EnvironmentPlan {
+  // Moves when the lockfiles do, which is how we know a pooled slot's caches are still good.
   readonly fingerprint: string;
   readonly ecosystems: readonly EcosystemDefinition[];
   readonly cacheRoots: readonly string[];
   readonly requiredRoots: readonly string[];
   readonly seedFiles: readonly string[];
+  // Native modules aren't portable, so a plan from another OS or arch can't be reused.
   readonly platformKey: string;
 }
 
@@ -129,6 +140,7 @@ export interface EnvironmentSnapshot {
   readonly source?: string;
   readonly clonedFiles?: number;
   readonly clonedBytes?: number;
+  // reflink is the fast path: copy-on-write, so duplicating node_modules costs almost nothing.
   readonly cloneMode?: "reflink" | "copy" | "reuse" | "none";
 }
 
@@ -138,6 +150,7 @@ export interface RepositoryState {
   readonly repositoryCommonDir: string;
   readonly repositoryName: string;
   readonly updatedAt: string;
+  // Branch or PR to directory, so the same target keeps the same path between sessions.
   readonly targetPaths: Readonly<Record<string, string>>;
   readonly slots: readonly WorkspaceSlot[];
   readonly workspaces: readonly WorkspaceRecord[];
@@ -163,13 +176,16 @@ export interface WorkspaceRecord {
   readonly target: StoredTarget;
   readonly trust: TrustLevel;
   readonly environment?: EnvironmentSnapshot;
+  // Gitignored files present when we handed it over, so we can spot new ones on the way back.
   readonly baselineIgnored: readonly string[];
   readonly seededPaths?: readonly string[];
+  // Hashed at handover, so we can tell an edited .env from an untouched copy.
   readonly baselineSeedFiles: readonly SeedFileSnapshot[];
   readonly activatedAt: string;
   readonly lastUsedAt: string;
 }
 
+// The part of a ResolvedTarget worth writing to disk.
 export interface StoredTarget {
   readonly kind: TargetKind;
   readonly displayName: string;
@@ -211,12 +227,14 @@ export interface WorkingTreeStatus {
   readonly conflicted: number;
   readonly entries: readonly StatusEntry[];
   readonly dirty: boolean;
+  // Cheap way to notice the tree changed while we were busy doing something else.
   readonly fingerprint: string;
 }
 
 export interface StatusEntry {
   readonly path: string;
   readonly originalPath?: string;
+  // The two porcelain-v2 status characters: staged, then unstaged.
   readonly index: string;
   readonly worktree: string;
   readonly kind: "changed" | "untracked";
@@ -236,6 +254,7 @@ export interface DoneAssessment {
   readonly changedSeedFiles: readonly string[];
   readonly leases: readonly WorkspaceLease[];
   readonly processes: readonly ProcessUse[];
+  // The verdict. reasons is what we show the user when it's false.
   readonly safe: boolean;
   readonly reasons: readonly string[];
 }
@@ -246,6 +265,7 @@ export interface PendingDoneOperation {
   readonly token: string;
   readonly repositoryCommonDir: string;
   readonly workspaceId: string;
+  // Rechecked on resume. If either moved, something happened while the shell was relocating.
   readonly expectedHead: string;
   readonly expectedStatusFingerprint: string;
   readonly safeDestination: string;

@@ -8,11 +8,13 @@ export async function listWorktrees(cwd: string): Promise<readonly GitWorktree[]
   return parseWorktreePorcelain(result.stdout);
 }
 
+// -z porcelain: NUL-separated "key value" fields, with a blank one between worktrees.
 export function parseWorktreePorcelain(buffer: Buffer): readonly GitWorktree[] {
   const fields = buffer.toString("utf8").split("\0");
   const rows: GitWorktree[] = [];
   let current: MutableWorktree | undefined;
 
+  // Records are only complete when the next one starts, or the input ends.
   const finish = (): void => {
     if (!current?.path) return;
     rows.push({
@@ -26,6 +28,7 @@ export function parseWorktreePorcelain(buffer: Buffer): readonly GitWorktree[] {
       ...(current.lockReason ? { lockReason: current.lockReason } : {}),
       prunable: current.prunable,
       ...(current.pruneReason ? { pruneReason: current.pruneReason } : {}),
+      // git always lists the main worktree first.
       isMain: rows.length === 0,
       exists: current.exists,
     });
@@ -33,6 +36,7 @@ export function parseWorktreePorcelain(buffer: Buffer): readonly GitWorktree[] {
   };
 
   for (const raw of fields) {
+    // The record separator is a newline that ends up glued to the front of the next field.
     const field = raw.replace(/^\n+/, "");
     if (!field) continue;
     const [key, ...parts] = field.split(" ");
@@ -42,6 +46,7 @@ export function parseWorktreePorcelain(buffer: Buffer): readonly GitWorktree[] {
       current = { path: value, detached: false, bare: false, locked: false, prunable: false, exists: true };
       continue;
     }
+    // A field before any "worktree" line has nothing to attach to.
     if (!current) continue;
     if (key === "HEAD") current.head = value;
     else if (key === "branch") {
@@ -70,6 +75,7 @@ interface MutableWorktree {
   exists: boolean;
 }
 
+// git happily lists worktrees whose directories have been deleted, so check the disk ourselves.
 export async function withExistence(worktrees: readonly GitWorktree[]): Promise<readonly GitWorktree[]> {
   return Promise.all(worktrees.map(async (worktree) => ({
     ...worktree,
@@ -77,6 +83,7 @@ export async function withExistence(worktrees: readonly GitWorktree[]): Promise<
   })));
 }
 
+// Longest path first, so a worktree nested inside another one wins over its parent.
 export function findCurrentWorktree(worktrees: readonly GitWorktree[], cwd: string): GitWorktree | undefined {
   const absolute = path.resolve(cwd);
   return [...worktrees]

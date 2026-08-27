@@ -4,6 +4,7 @@ import type { Repository, ResolvedTarget, StoredTarget } from "../core/types.js"
 import { ensureDirectory, exists, remove } from "../utils/fs.js";
 import { decode, runGit } from "./runner.js";
 
+// Detached on purpose. Slots hold no branch until someone claims one.
 export async function createDetachedWorktree(repository: Repository, targetPath: string, ref: string): Promise<void> {
   await ensureDirectory(path.dirname(targetPath));
   if (await exists(targetPath)) {
@@ -17,15 +18,19 @@ export async function moveWorktree(repository: Repository, from: string, to: str
   if (await exists(to)) {
     fail("ACRE_PATH_EXISTS", `The workspace path already exists: ${to}`, ExitCode.conflict, { from, to });
   }
+  // git refuses to move a worktree it considers locked or unclean, so fall back to moving it ourselves.
   try {
     await runGit(["worktree", "move", from, to], { cwd: repository.topLevel, timeoutMs: 120_000 });
   } catch (error) {
+    // Nothing at the source means the failure was real, not just git being cautious.
     if (!(await exists(from))) throw error;
     await import("node:fs/promises").then(({ rename }) => rename(from, to));
+    // Fix up the .git pointers we just invalidated by renaming behind git's back.
     await runGit(["worktree", "repair", to], { cwd: repository.topLevel, timeoutMs: 120_000 });
   }
 }
 
+// Points a freshly claimed workspace at whatever the user actually asked for.
 export async function bindTarget(repository: Repository, workspacePath: string, target: ResolvedTarget): Promise<void> {
   if (target.kind === "new-branch") {
     if (!target.localBranch) throw new Error("new branch target is incomplete");
@@ -46,6 +51,7 @@ export async function bindTarget(repository: Repository, workspacePath: string, 
     await verifyBoundHead(workspacePath, target);
     return;
   }
+  // PRs stay detached: the head is a commit we fetched, not a branch we own.
   if (target.kind === "pull-request") {
     await runGit(["switch", "--detach", target.oid], { cwd: workspacePath, timeoutMs: 120_000 });
     await verifyBoundHead(workspacePath, target);
@@ -54,6 +60,7 @@ export async function bindTarget(repository: Repository, workspacePath: string, 
   throw new Error(`cannot bind target kind ${target.kind}`);
 }
 
+// Someone can push between resolving the target and checking it out. Better to stop than to lie.
 async function verifyBoundHead(workspacePath: string, target: ResolvedTarget): Promise<void> {
   const actual = decode(await runGit(["rev-parse", "HEAD"], { cwd: workspacePath, timeoutMs: 30_000 }));
   if (actual === target.oid) return;
@@ -78,6 +85,7 @@ export async function detachWorkspace(workspacePath: string): Promise<void> {
   await runGit(["switch", "--detach"], { cwd: workspacePath, timeoutMs: 120_000 });
 }
 
+// Wipe it back to a known commit before it goes into the pool. reset first, then detach the branch.
 export async function resetWorkspace(workspacePath: string, oid: string): Promise<void> {
   await runGit(["reset", "--hard", oid], { cwd: workspacePath, timeoutMs: 120_000 });
   await runGit(["switch", "--detach", oid], { cwd: workspacePath, timeoutMs: 120_000 });
@@ -108,10 +116,12 @@ export async function deletePathIfUnregistered(targetPath: string): Promise<void
   await remove(targetPath);
 }
 
+// update-ref with an expected oid, so we can't delete a branch someone committed to meanwhile.
 export async function deleteBranchIfExpected(repository: Repository, branch: string, expectedOid: string): Promise<boolean> {
   const result = await runGit(["update-ref", "-d", `refs/heads/${branch}`, expectedOid], {
     cwd: repository.topLevel,
     timeoutMs: 120_000,
+    // A non-zero exit means the branch moved or vanished, which the caller treats as "leave it alone".
     acceptedStatuses: [0, 1, 128],
   });
   return result.status === 0;

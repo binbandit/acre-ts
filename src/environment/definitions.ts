@@ -1,5 +1,6 @@
 import type { EcosystemDefinition } from "../core/types.js";
 
+// Read in one cat-file batch, so this list is the whole cost of detection. Keep it tight.
 export const ALL_FINGERPRINT_FILES = [
   "package.json",
   "pnpm-lock.yaml",
@@ -30,6 +31,8 @@ export const ALL_FINGERPRINT_FILES = [
   "go.sum",
 ] as const;
 
+// fingerprintFiles decide when a cache goes stale, cacheRoots are what we clone, and requiredRoots
+// are the ones that have to exist before the workspace counts as ready.
 const PNPM: EcosystemDefinition = {
   id: "pnpm",
   label: "pnpm",
@@ -66,6 +69,7 @@ const BUN: EcosystemDefinition = {
   seedFiles: [".env", ".env.local"],
 };
 
+// No requiredRoots: a missing .turbo just means a cold build, not a broken workspace.
 const TURBO: EcosystemDefinition = {
   id: "turbo",
   label: "Turborepo",
@@ -97,11 +101,13 @@ const PYTHON: EcosystemDefinition = {
   id: "python",
   label: "Python",
   fingerprintFiles: ["pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt", ".python-version"],
+  // Only .venv is required. The others are pure caches that rebuild themselves.
   cacheRoots: [".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache"],
   requiredRoots: [".venv"],
   seedFiles: [".env", ".env.local"],
 };
 
+// Go caches live in GOMODCACHE, outside the repo, so there's nothing here worth cloning.
 const GO: EcosystemDefinition = {
   id: "go",
   label: "Go",
@@ -111,15 +117,18 @@ const GO: EcosystemDefinition = {
   seedFiles: [".env", ".env.local"],
 };
 
+// Detected from the tree, not configured. Several can apply at once to one repo.
 export function detectEcosystems(files: ReadonlyMap<string, Buffer>): readonly EcosystemDefinition[] {
   const result: EcosystemDefinition[] = [];
   const packageJson = files.get("package.json")?.toString("utf8") ?? "";
 
+  // Node package managers are mutually exclusive, so first match wins and npm is the fallback.
   if (files.has("pnpm-lock.yaml") || packageJson.includes('"packageManager": "pnpm')) result.push(PNPM);
   else if (files.has("yarn.lock") || packageJson.includes('"packageManager": "yarn')) result.push(YARN);
   else if (files.has("bun.lock") || files.has("bun.lockb") || packageJson.includes('"packageManager": "bun')) result.push(BUN);
   else if (files.has("package-lock.json") || files.has("npm-shrinkwrap.json") || files.has("package.json")) result.push(NPM);
 
+  // These stack on top of whichever package manager was picked above.
   if (files.has("turbo.json") || packageJson.includes('"turbo"')) result.push(TURBO);
   if (["next.config.js", "next.config.mjs", "next.config.ts"].some((file) => files.has(file)) || packageJson.includes('"next"')) result.push(NEXT);
   if (files.has("Cargo.toml") || files.has("Cargo.lock")) result.push(RUST);
