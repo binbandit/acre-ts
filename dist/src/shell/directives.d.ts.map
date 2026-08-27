@@ -1,1 +1,0 @@
-{"version":3,"file":"directives.d.ts","sourceRoot":"","sources":["../../../src/shell/directives.ts"],"names":[],"mappings":"AAEA,eAAO,MAAM,gBAAgB,sBAAsB,CAAC;AAEpD,wBAAsB,gBAAgB,CAAC,MAAM,EAAE,MAAM,EAAE,SAAS,EAAE,MAAM,GAAG,OAAO,CAAC,IAAI,CAAC,CAEvF;AAED,wBAAsB,oBAAoB,CAAC,MAAM,EAAE,MAAM,EAAE,QAAQ,EAAE,MAAM,EAAE,KAAK,EAAE,MAAM,GAAG,OAAO,CAAC,IAAI,CAAC,CAEzG"}
