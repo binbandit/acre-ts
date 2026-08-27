@@ -21,6 +21,7 @@ export async function commandConfigPath(context: CommandContext): Promise<number
   return 0;
 }
 
+// Refuses to clobber by default. --force is how you say you meant it.
 export async function commandConfigInit(context: CommandContext, force = false): Promise<number> {
   const { exists } = await import("../utils/fs.js");
   const target = configPath(context.env);
@@ -30,6 +31,7 @@ export async function commandConfigInit(context: CommandContext, force = false):
   return 0;
 }
 
+// Clone, mutate, validate, then save. A rejected value never reaches the file.
 export async function commandConfigSet(context: CommandContext, key: string, rawValue: string): Promise<number> {
   const config = structuredClone(await loadConfig(context.env)) as Mutable<AcreConfig>;
   const value = parseValue(rawValue);
@@ -41,6 +43,7 @@ export async function commandConfigSet(context: CommandContext, key: string, raw
   return 0;
 }
 
+// Write the current config back first, so an editor opening a missing file gets something to work with.
 export async function commandConfigEdit(context: CommandContext): Promise<number> {
   const target = configPath(context.env);
   const editor = context.env.VISUAL ?? context.env.EDITOR;
@@ -67,10 +70,12 @@ export async function commandRepoConfigInit(context: CommandContext, force = fal
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] extends object ? Mutable<T[K]> : T[K] };
 
+// Try JSON so numbers, booleans and arrays work. Anything else is taken as a plain string.
 function parseValue(value: string): unknown {
   try { return JSON.parse(value); } catch { return value; }
 }
 
+// Walks a dotted key. Only ever writes over keys that already exist, so typos fail loudly.
 function setPath(object: Record<string, unknown>, dotted: string, value: unknown): void {
   const parts = dotted.split(".").filter(Boolean);
   if (parts.length === 0) fail("ACRE_CONFIG_KEY_REQUIRED", "Provide a configuration key.", ExitCode.usage);
@@ -81,11 +86,13 @@ function setPath(object: Record<string, unknown>, dotted: string, value: unknown
     current = next as Record<string, unknown>;
   }
   const leaf = parts.at(-1)!;
+  // Otherwise a typo would quietly add a field nothing reads, and look like it worked.
   if (!(leaf in current)) fail("ACRE_CONFIG_KEY_UNKNOWN", `Unknown configuration key: ${dotted}`, ExitCode.usage);
   current[leaf] = value;
 }
 
 
+// $EDITOR can carry flags, and can be quoted. Not a real shell parse, just enough for that.
 function splitCommand(value: string): string[] {
   return value.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((item) => item.replace(/^"|"$/g, "")) ?? [value];
 }

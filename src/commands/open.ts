@@ -13,17 +13,20 @@ import { exists } from "../utils/fs.js";
 import { pick, type PickerRow } from "../ui/picker.js";
 import { Renderer } from "../ui/renderer.js";
 
+// The default command. `acre <selector>` lands here, as does a bare `acre` with the picker.
 export async function commandOpen(
   context: CommandContext,
   selector: string | undefined,
   childArgv: readonly string[],
 ): Promise<number> {
   const config = await loadConfig(context.env);
+  // The go-back shortcut. Nothing here materialises anything, it just moves the shell.
   if (selector === "-") {
     if (childArgv.length > 0) fail("ACRE_INVALID_PREVIOUS_COMMAND", "Acre cannot run a command through the previous-location shortcut.", ExitCode.usage);
     if (!context.shell.sessionId) fail("ACRE_NO_SHELL_HISTORY", "This shell has no Acre navigation history.", ExitCode.notFound);
     const shell = await readShellState(config, context.shell.sessionId);
     const previous = shell?.previousDirectory;
+    // The place we came from may have been reclaimed since, so check before promising to go there.
     if (!previous || !(await exists(previous))) fail("ACRE_NO_PREVIOUS_LOCATION", "The previous Acre location is no longer available.", ExitCode.notFound);
     try {
       const currentRepository = await discoverRepository(context.cwd);
@@ -46,8 +49,10 @@ export async function commandOpen(
   }
 
   const repository = await discoverRepository(context.cwd);
+  // Read once for the picker. materializeWorkspace re-reads under its own lock.
   let state = await loadRepositoryState(config, repository);
   let targetSelector = selector;
+  // No selector, so offer the picker. Non-interactive callers get told to be specific instead.
   if (!targetSelector) {
     if (!context.interactive) fail("ACRE_TARGET_REQUIRED", "Specify a branch, remote branch, or pull request target.", ExitCode.usage);
     const rows = await pickerRows(repository, state);
@@ -58,6 +63,8 @@ export async function commandOpen(
   }
 
   const target = await resolveExistingTarget(repository, state, { selector: targetSelector });
+  // A shell moving in holds by session, so it can be released when the shell leaves. A `--` command
+  // holds by pid instead, and drops it the moment the child exits.
   const shellLease = childArgv.length === 0 && context.shell.active && context.shell.sessionId
     ? { holder: `shell:${context.shell.sessionId}`, pid: context.shell.pid, sessionId: context.shell.sessionId }
     : childArgv.length > 0
@@ -71,6 +78,7 @@ export async function commandOpen(
     try {
       return await runPassthrough(executable, args, materialized.path, context.env);
     } finally {
+      // Release even if the child failed, or a crashed command would pin the workspace forever.
       if (materialized.lease) await releaseWorkspaceLease(config, materialized.repository, materialized.lease.id).catch(() => undefined);
     }
   }
@@ -79,6 +87,7 @@ export async function commandOpen(
   return 0;
 }
 
+// Existing worktrees first, then local branches, then remotes. Roughly closest-to-hand first.
 async function pickerRows(
   repository: Awaited<ReturnType<typeof discoverRepository>>,
   state: Awaited<ReturnType<typeof loadRepositoryState>>,
@@ -87,6 +96,7 @@ async function pickerRows(
   const usedBranches = new Set<string>();
   for (const worktree of repository.worktrees) {
     const label = worktree.branch ?? state.workspaces.find((workspace) => workspace.path === worktree.path)?.target.displayName ?? `detached ${worktree.head.slice(0, 8)}`;
+    // Track these so the branch doesn't appear a second time in the refs below.
     if (worktree.branch) usedBranches.add(worktree.branch);
     rows.push({
       label,
@@ -100,6 +110,7 @@ async function pickerRows(
     rows.push(refRow(ref, ref.shortName, "local branch"));
   }
   const localNames = new Set(refs.filter((item) => item.kind === "local").map((item) => item.shortName));
+  // Capped, because a long-lived repo can have tens of thousands of remote branches.
   for (const ref of refs.filter((item) => item.kind === "remote" && !localNames.has(item.shortName)).slice(0, 1_000)) {
     rows.push(refRow(ref, ref.shortName, `${ref.remote} · remote branch`, `${ref.remote}/${ref.shortName}`));
   }

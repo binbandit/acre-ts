@@ -7,9 +7,11 @@ import { loadConfig } from "../state/config.js";
 import { loadRepositoryState } from "../state/repository-state.js";
 import { Renderer } from "../ui/renderer.js";
 
+// `acre system warm`: build the pool up front, so the first open of the day is instant too.
 export async function commandSystemWarm(context: CommandContext, slots?: string): Promise<number> {
   const config = await loadConfig(context.env);
   const repository = await discoverRepository(context.cwd);
+  // A non-numeric --slots falls back to the configured minimum rather than failing the command.
   const count = slots ? Number.parseInt(slots, 10) : config.pool.minSlots;
   const created = await warmRepository(config, repository, Number.isFinite(count) ? Math.max(0, count) : config.pool.minSlots);
   const renderer = new Renderer(context);
@@ -22,6 +24,7 @@ export async function commandSystemWarm(context: CommandContext, slots?: string)
   return 0;
 }
 
+// Dumps what Acre thinks it owns. The --json form is the whole state file, for debugging.
 export async function commandSystemInspect(context: CommandContext): Promise<number> {
   const config = await loadConfig(context.env);
   const repository = await discoverRepository(context.cwd);
@@ -50,6 +53,7 @@ export async function commandSystemInspect(context: CommandContext): Promise<num
   return 0;
 }
 
+// Runs every check even when an early one fails, so one command shows the full picture.
 export async function commandSystemDoctor(context: CommandContext): Promise<number> {
   const renderer = new Renderer(context);
   const checks: { name: string; ok: boolean; detail: string }[] = [];
@@ -67,6 +71,7 @@ export async function commandSystemDoctor(context: CommandContext): Promise<numb
     const broken = [...state.workspaces, ...state.slots].filter((item) => item.status === "broken");
     checks.push({ name: "Repository", ok: true, detail: repository.topLevel });
     checks.push({ name: "Acre state", ok: broken.length === 0, detail: broken.length ? `${broken.length} broken record(s)` : "consistent" });
+    // An empty pool isn't broken, just unprepared, which is worth flagging since it's fixable.
     checks.push({ name: "Warm pool", ok: state.slots.some((slot) => slot.status === "idle"), detail: `${state.slots.filter((slot) => slot.status === "idle").length} idle slot(s)` });
   } catch (error) {
     checks.push({ name: "Repository", ok: false, detail: error instanceof Error ? error.message : "unavailable" });
@@ -81,6 +86,7 @@ export async function commandSystemDoctor(context: CommandContext): Promise<numb
       renderer.line("Run <blue>acre system repair</blue> inside the affected repository.");
     }
   }
+  // Non-zero on any failed check, so this is usable in a CI or setup script.
   return checks.every((check) => check.ok) ? 0 : 3;
 }
 
@@ -99,6 +105,7 @@ export async function commandSystemRepair(context: CommandContext): Promise<numb
   return 0;
 }
 
+// `acre system gc`: drop spare slots that are surplus or stale. Never touches active workspaces.
 export async function commandSystemGc(context: CommandContext): Promise<number> {
   const config = await loadConfig(context.env);
   const repository = await discoverRepository(context.cwd);

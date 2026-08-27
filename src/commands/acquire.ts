@@ -8,6 +8,7 @@ import { loadRepositoryState } from "../state/repository-state.js";
 import { Renderer } from "../ui/renderer.js";
 import { ExitCode, fail } from "../core/errors.js";
 
+// The scripting interface. Callers name themselves and get a lease id back to release later.
 export interface AcquireOptions {
   readonly holder: string;
   readonly pid?: string;
@@ -16,6 +17,7 @@ export interface AcquireOptions {
   readonly fresh?: boolean;
 }
 
+// `acre acquire`: like open, but prints the path and takes a lease instead of moving a shell.
 export async function commandAcquire(context: CommandContext, selector: string, options: AcquireOptions): Promise<number> {
   const config = await loadConfig(context.env);
   const repository = await discoverRepository(context.cwd);
@@ -23,6 +25,7 @@ export async function commandAcquire(context: CommandContext, selector: string, 
   const target = options.new
     ? await resolveNewTarget(repository, { branch: selector, ...(options.from ? { from: options.from } : {}), fresh: Boolean(options.fresh) })
     : await resolveExistingTarget(repository, state, { selector });
+  // Optional. With it, a dead caller's lease gets cleaned up automatically on the next reconcile.
   const pid = options.pid ? Number.parseInt(options.pid, 10) : undefined;
   const result = await materializeWorkspace(config, repository, target, {
     lease: { holder: options.holder, ...(Number.isFinite(pid) ? { pid } : {}) },
@@ -42,6 +45,7 @@ export async function commandAcquire(context: CommandContext, selector: string, 
   };
   if (context.global.json) renderer.json(payload);
   else {
+    // The path alone on stdout, so `cd "$(acre acquire ...)"` works. Everything else goes to stderr.
     renderer.raw(`${result.path}\n`);
     renderer.error(`<dim>lease ${renderer.value(result.lease?.id ?? "none")} · ${renderer.value(result.workspace.environment?.state ?? "unknown")}</dim>`);
   }
@@ -52,6 +56,7 @@ export interface ReleaseOptions {
   readonly keepActive?: boolean;
 }
 
+// A lease id says nothing about which repo it came from, so walk everything we've ever seen.
 export async function commandRelease(context: CommandContext, leaseId: string, options: ReleaseOptions): Promise<number> {
   const config = await loadConfig(context.env);
   const index = await loadRepositoryIndex(config);
@@ -59,12 +64,14 @@ export async function commandRelease(context: CommandContext, leaseId: string, o
     try {
       const repository = await discoverRepositoryFromCommonDir(known.commonDir);
       const state = await loadRepositoryState(config, repository);
+      // Not this one. Keep looking.
       if (!state.leases.some((lease) => lease.id === leaseId)) continue;
       const released = await releaseWorkspaceLease(config, repository, leaseId);
       const remaining = released.state.leases.filter((lease) => lease.workspaceId === released.workspace.id);
       let retained = true;
       let pooled = false;
       let assessment: Awaited<ReturnType<typeof returnWorkspace>>["assessment"] | undefined;
+      // Last holder out returns the workspace. Other leases still open means someone is using it.
       if (!options.keepActive && remaining.length === 0) {
         const result = await returnWorkspace(config, repository, released.workspace.id, { ignoredPids: [process.pid] });
         retained = !result.returned;
@@ -96,6 +103,7 @@ export async function commandRelease(context: CommandContext, leaseId: string, o
       }
       return 0;
     } catch (error) {
+      // A repo in the index that's since been deleted shouldn't stop us searching the rest.
       if (error instanceof Error && error.message.includes("no longer available")) continue;
       throw error;
     }

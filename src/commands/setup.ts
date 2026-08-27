@@ -8,6 +8,7 @@ import { ensureDirectory, exists } from "../utils/fs.js";
 import { confirm } from "../ui/prompt.js";
 import { Renderer } from "../ui/renderer.js";
 
+// Markers so re-running setup replaces our block instead of stacking another copy.
 const START = "# >>> acre >>>";
 const END = "# <<< acre <<<";
 
@@ -16,17 +17,20 @@ export interface SetupOptions {
   readonly yes?: boolean;
 }
 
+// One-time install: add the shell hook to the user's rc file and write a default config.
 export async function commandSetup(context: CommandContext, options: SetupOptions): Promise<number> {
   const renderer = new Renderer(context);
   const shell = options.shell ?? detectShell(context.env);
   const rc = shellConfigPath(shell, context.env);
   const desiredBlock = `${START}\n${shellSnippet(shell)}\n${END}`;
+  // A missing rc file is normal. Treat it as empty and we'll create it.
   const current = await readFile(rc, "utf8").catch(() => "");
   const next = installBlock(current, desiredBlock);
   const changed = next !== current;
   let approved = !changed;
 
   if (changed) {
+    // Editing someone's rc file deserves a prompt, unless they said --yes or nobody is there to ask.
     approved = Boolean(options.yes) || !context.interactive
       ? true
       : await confirm(renderer, `${current.includes(START) ? "Update" : "Add"} Acre shell integration in ${rc}?`, true);
@@ -36,6 +40,7 @@ export async function commandSetup(context: CommandContext, options: SetupOption
     }
   }
 
+  // Write the defaults out so there's a real file to edit, rather than an invisible one.
   if (!(await exists(configPath(context.env)))) await saveConfig(DEFAULT_CONFIG, context.env);
   const config = await loadConfig(context.env);
   if (context.global.json) {
@@ -59,9 +64,11 @@ export async function commandSetup(context: CommandContext, options: SetupOption
     else renderer.line(`<green>${current.includes(START) ? "Updated" : "Added"} shell integration in ${renderer.value(rc)}.</green>`);
     renderer.line("Restart this shell, then open existing work with <blue>acre</blue> or start new work with <blue>acre new feature/name</blue>.");
   }
+  // Declining isn't an error exactly, but nothing was installed, so don't report success.
   return approved ? 0 : 6;
 }
 
+// $SHELL is the login shell, not necessarily the running one, but it's the best guess available.
 export function detectShell(env: NodeJS.ProcessEnv): SupportedShell {
   if (process.platform === "win32" || env.PSModulePath) return "powershell";
   const name = path.basename(env.SHELL ?? "");
@@ -83,6 +90,7 @@ function shellSnippet(shell: SupportedShell): string {
   return `eval "$(acre shell init ${shell})"`;
 }
 
+// Replace between the markers if they're there, otherwise append. Everything else is left alone.
 function installBlock(current: string, desired: string): string {
   const start = current.indexOf(START);
   const end = current.indexOf(END, start + START.length);
@@ -90,6 +98,7 @@ function installBlock(current: string, desired: string): string {
     const after = end + END.length;
     return `${current.slice(0, start)}${desired}${current.slice(after)}`;
   }
+  // Don't glue our block onto the end of someone's last line.
   const separator = current.length === 0 || current.endsWith("\n") ? "" : "\n";
   return `${current}${separator}${desired}\n`;
 }

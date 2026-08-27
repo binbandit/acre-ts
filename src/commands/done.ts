@@ -17,6 +17,8 @@ import { writeResumeDirective } from "../shell/directives.js";
 import { navigateDirect } from "../shell/navigation.js";
 import { Renderer } from "../ui/renderer.js";
 
+// `acre done`: hand the current workspace back. The hard part is that we're standing in it,
+// so the shell has to move out before we can take the directory away.
 export async function commandDone(context: CommandContext, selector?: string): Promise<number> {
   const config = await loadConfig(context.env);
   const repository = await discoverRepository(context.cwd);
@@ -25,6 +27,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
   let workspace: WorkspaceRecord | undefined;
   let targetPath: string | undefined;
 
+  // Naming a workspace means we aren't in it, which makes this the easy path.
   if (selector) {
     const target = await resolveExistingTarget(repository, state, { selector });
     targetPath = target.existingWorktree?.path
@@ -38,6 +41,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
 
   if (!targetPath) fail("ACRE_WORKSPACE_NOT_FOUND", "Acre could not identify the current worktree.", ExitCode.notFound);
   const registeredTarget = repository.worktrees.find((item) => item.path === targetPath);
+  // The primary worktree is the repo itself. Nothing Acre does should ever remove it.
   if (registeredTarget?.isMain) {
     fail(
       "ACRE_PRIMARY_WORKTREE",
@@ -46,7 +50,9 @@ export async function commandDone(context: CommandContext, selector?: string): P
       { path: targetPath },
     );
   }
+  // Both conditions matter: the right worktree, and the shell actually standing inside it.
   const isCurrent = currentPath === targetPath && isInside(targetPath, context.cwd);
+  // Not ours to reclaim. Walk the shell out if it's in there, but leave the directory alone.
   if (!workspace || workspace.ownership === "external") {
     const renderer = new Renderer(context);
     if (context.global.json) {
@@ -64,8 +70,10 @@ export async function commandDone(context: CommandContext, selector?: string): P
     return 0;
   }
 
+  // Check before moving the shell, so a refusal doesn't leave the user somewhere they didn't ask to be.
   const assessment = await assessWorkspaceForReturn(config, repository, workspace.id, {
     ...(context.shell.sessionId ? { allowedSessionId: context.shell.sessionId } : {}),
+    // Our own pid and the calling shell's don't count as "someone is still using this".
     ignoredPids: [process.pid, ...(context.shell.pid ? [context.shell.pid] : [])],
   });
   if (!assessment.safe) {
@@ -73,6 +81,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
     return ExitCode.refused;
   }
 
+  // Not standing in it, so return it straight away with no shell gymnastics.
   if (!isCurrent) {
     const result = await returnWorkspace(config, repository, workspace.id, {
       ...(context.shell.sessionId ? { allowedSessionId: context.shell.sessionId } : {}),
@@ -82,6 +91,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
     return result.returned || result.external ? 0 : ExitCode.refused;
   }
 
+  // Without integration we can't move the shell, and deleting the directory under it would strand them.
   if (!context.shell.active || !context.shell.sessionId) {
     fail(
       "ACRE_SHELL_INTEGRATION_REQUIRED",
@@ -93,6 +103,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
   const destination = await safeDestination(context, config, repository, workspace.path);
   const registered = repository.worktrees.find((item) => item.path === workspace!.path);
   if (!registered) fail("ACRE_WORKTREE_MISSING", "Git no longer knows about this Acre workspace.", ExitCode.conflict);
+  // From here on it's a two-phase handoff: park the plan, let the shell cd, then finish on the way back.
   const token = randomId(16);
   const operation: PendingDoneOperation = {
     schemaVersion: 1,
@@ -111,6 +122,7 @@ export async function commandDone(context: CommandContext, selector?: string): P
   return ExitCode.resume;
 }
 
+// Phase two, called by the shell wrapper once it has moved out of the workspace.
 export async function commandResumeDone(context: CommandContext, token: string): Promise<number> {
   const config = await loadConfig(context.env);
   const operation = await readPendingDone(config, token);
@@ -121,6 +133,7 @@ export async function commandResumeDone(context: CommandContext, token: string):
   if (!workspace) fail("ACRE_WORKSPACE_NOT_FOUND", "The workspace disappeared before Acre could finish returning it.", ExitCode.conflict);
   const registered = repository.worktrees.find((item) => item.path === workspace.path);
   const status = await readStatus(workspace.path);
+  // The tree changed between the two phases, so the decision we made in phase one no longer holds.
   if (!registered || registered.head !== operation.expectedHead || status.fingerprint !== operation.expectedStatusFingerprint) {
     await removePendingOperation(config, token);
     fail(
@@ -143,6 +156,7 @@ export async function commandResumeDone(context: CommandContext, token: string):
   return 0;
 }
 
+// Somewhere to put the shell that isn't the directory we're about to delete.
 async function safeDestination(
   context: CommandContext,
   config: Awaited<ReturnType<typeof loadConfig>>,
@@ -152,17 +166,20 @@ async function safeDestination(
   if (context.shell.sessionId) {
     const shell = await readShellState(config, context.shell.sessionId);
     const previous = shell?.previousDirectory;
+    // Where they came from, as long as it isn't inside the workspace they're leaving.
     if (previous && !isInside(leavingPath, previous) && await isDirectory(previous)) return previous;
   }
   const primary = repository.worktrees.find((worktree) => worktree.isMain) ?? repository.worktrees[0];
   if (!primary || primary.path === leavingPath || !(await exists(primary.path))) {
     fail("ACRE_NO_SAFE_DESTINATION", "Acre could not find another worktree to move this shell into.", ExitCode.refused);
   }
+  // Try to keep them at the same depth in the primary worktree, rather than dropping them at the root.
   const relative = isInside(leavingPath, context.cwd) ? path.relative(leavingPath, context.cwd) : "";
   const candidate = relative ? path.join(primary.path, relative) : primary.path;
   return await isDirectory(candidate) ? candidate : primary.path;
 }
 
+// Everything blocking the return, so the user can clear it themselves rather than guess.
 function renderUnsafe(context: CommandContext, assessment: Awaited<ReturnType<typeof assessWorkspaceForReturn>>): void {
   const renderer = new Renderer(context);
   if (context.global.json) {
@@ -175,6 +192,7 @@ function renderUnsafe(context: CommandContext, assessment: Awaited<ReturnType<ty
   if (assessment.status.modified) renderer.line(`  ${assessment.status.modified} modified`);
   if (assessment.status.untracked) renderer.line(`  ${assessment.status.untracked} untracked`);
   if (assessment.operation) renderer.line(`  ${renderer.value(assessment.operation)} in progress`);
+  // Capped at 8. The point is to show the shape of the problem, not to list every file.
   for (const entry of assessment.newIgnored.slice(0, 8)) renderer.line(`  ignored: ${renderer.value(entry)}`);
   for (const entry of assessment.changedSeedFiles.slice(0, 8)) renderer.line(`  changed local file: ${renderer.value(entry)}`);
   for (const lease of assessment.leases) renderer.line(`  held by ${renderer.value(lease.holder)}`);

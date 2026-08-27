@@ -16,6 +16,7 @@ interface CommanderGlobalOptions {
   readonly verbose?: boolean;
 }
 
+// Every action lazily imports its command module, so a simple `acre` doesn't load the whole program.
 const program = new Command();
 
 program
@@ -27,6 +28,7 @@ program
   .option("--no-color", "disable terminal colours")
   .option("--plain", "use ASCII-only human output")
   .option("--verbose", "include underlying diagnostics")
+  // The default command, so `acre my-branch` works with no subcommand at all.
   .argument("[target]", "existing worktree, local branch, remote branch, PR, or '-' for the previous location")
   .argument("[program...]", "program to run in the target after a literal --")
   .action(async (target: string | undefined, commandArgv: string[], _options: unknown, command: Command) => {
@@ -63,6 +65,7 @@ program
   });
 
 const acquire = program
+  // Hidden because it's for editors and agents, not people. Still fully supported.
   .command("acquire", { hidden: true })
   .description("acquire a workspace lease for an editor, agent, or automation client")
   .argument("<target>", "existing target, or branch name with --new")
@@ -180,6 +183,7 @@ const completion = program
     await run(command, async (context) => (await import("./commands/shell.js")).commandCompletion(context, requireShell(shellName)));
   });
 
+// Double-underscore commands are called by the shell integration, never typed by a user.
 program.command("__session-id", { hidden: true }).action(async (_options: unknown, command: Command) => {
   await run(command, async (context) => (await import("./commands/internal.js")).commandSessionId(context));
 });
@@ -194,6 +198,7 @@ program.command("__complete", { hidden: true }).argument("[token]").action(async
 });
 
 program
+  // exitOverride so commander throws instead of calling process.exit, which main() handles below.
   .showHelpAfterError("Run 'acre --help' for usage.")
   .showSuggestionAfterError(true)
   .exitOverride();
@@ -203,15 +208,18 @@ program.addHelpText(
   `\nDaily use:\n  acre                  choose existing work\n  acre <target>         open an existing worktree, branch, remote branch, or PR\n  acre new <branch>     create a branch in a warm workspace\n  acre -                return to the previous exact location\n  acre done             finish with the current workspace\n  acre <target> -- CMD  run a command in an existing target\n\nAcre never runs repository setup scripts automatically and never recycles dirty or unverified work.\n`,
 );
 
+// One place where exit codes are decided, and the only place errors are allowed to reach.
 async function main(): Promise<void> {
   try {
     await program.parseAsync(process.argv);
   } catch (error) {
+    // Commander already printed its own message, including for --help and --version.
     if (error instanceof CommanderError) {
       if (error.exitCode === 0) return;
       process.exitCode = error.exitCode;
       return;
     }
+    // Build a context just to render the failure, since parsing may have died before we had one.
     const context = createContext(readGlobalOptions(program));
     process.exitCode = renderFailure(context, error);
   }
@@ -223,17 +231,20 @@ async function run(command: Command, action: (context: CommandContext) => Promis
   process.exitCode = code;
 }
 
+// optsWithGlobals so --json works whether it's before or after the subcommand.
 function readGlobalOptions(command: Command): GlobalOptions {
   const options = command.optsWithGlobals<CommanderGlobalOptions>();
   return {
     ...(options.directory ? { directory: options.directory } : {}),
     json: Boolean(options.json),
+    // commander turns --no-color into color:false, so this reads inverted.
     noColor: options.color === false,
     plain: Boolean(options.plain),
     verbose: Boolean(options.verbose),
   };
 }
 
+// Without the -- , `acre branch npm test` would silently treat "npm" as another argument.
 function requireCommandSeparator(commandArgv: readonly string[]): void {
   if (commandArgv.length === 0) return;
   if (!process.argv.includes("--")) {

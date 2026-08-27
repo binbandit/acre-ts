@@ -1,3 +1,4 @@
+// The public API. Anything not re-exported here is internal and free to change.
 export type {
   AcreConfig,
   EnvironmentPlan,
