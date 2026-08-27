@@ -1,0 +1,67 @@
+{
+  "name": "@binbandit/acre",
+  "version": "0.2.0",
+  "description": "Warm, reusable Git workspaces. Every branch, already ready.",
+  "type": "module",
+  "bin": {
+    "acre": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "schemas",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "VALIDATION.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "check": "pnpm run typecheck && pnpm run test",
+    "dev": "node --enable-source-maps dist/cli.js",
+    "prepack": "pnpm run clean && pnpm run check",
+    "benchmark": "pnpm run build && node scripts/benchmark.mjs"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "packageManager": "pnpm@11.0.0",
+  "dependencies": {
+    "commander": "^15.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "7.0.2"
+  },
+  "keywords": [
+    "git",
+    "worktree",
+    "workspace",
+    "cache",
+    "cli",
+    "developer-tools"
+  ],
+  "license": "MIT",
+  "preferGlobal": true,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/binbandit/acre.git"
+  },
+  "bugs": {
+    "url": "https://github.com/binbandit/acre/issues"
+  },
+  "homepage": "https://github.com/binbandit/acre#readme",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  }
+}
