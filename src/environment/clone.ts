@@ -11,6 +11,7 @@ export interface SeedResult {
   readonly seededFiles: readonly string[];
 }
 
+// Fills a fresh workspace from a warm one: caches cloned, then gitignored config files copied.
 export async function seedEnvironment(
   sourceRoot: string,
   destinationRoot: string,
@@ -26,20 +27,24 @@ export async function seedEnvironment(
     const source = path.join(sourceRoot, cacheRoot);
     const destination = path.join(destinationRoot, cacheRoot);
     if (!(await exists(source))) continue;
+    // Clear first. Cloning onto a partial tree would blend two installs together.
     await remove(destination);
     await ensureDirectory(path.dirname(destination));
     const result = await cloneTree(source, destination);
     clonedFiles += result.files;
     clonedBytes += result.bytes;
+    // One slow root makes the whole thing a copy, since that's what the user will feel.
     if (result.mode === "copy") cloneMode = "copy";
     else if (cloneMode === "none") cloneMode = "reflink";
   }
 
   const seededFiles: string[] = [];
+  // Never seed an untrusted workspace. A cross-repo PR must not be handed your .env.
   if (trust === "trusted") {
     for (const relative of plan.seedFiles) {
       const source = path.join(seedSourceRoot, relative);
       const destination = path.join(destinationRoot, relative);
+      // Skip anything already present, so we never overwrite a file the user put there themselves.
       if (!(await exists(source)) || await exists(destination) || !(await isIgnoredSeed(seedSourceRoot, relative))) continue;
       await ensureDirectory(path.dirname(destination));
       if (await tryCopySeedPath(source, destination)) seededFiles.push(relative);
@@ -59,6 +64,7 @@ export async function seedEnvironment(
   };
 }
 
+// The config half of seedEnvironment, for a workspace whose caches are already in place.
 export async function seedFilesOnly(
   sourceRoot: string,
   destinationRoot: string,
@@ -87,6 +93,7 @@ export async function clearSeedFiles(root: string, files: readonly string[]): Pr
 
 
 
+// Only copy files git ignores. If it's tracked, git will put it there and it isn't a secret.
 async function isIgnoredSeed(sourceRoot: string, relative: string): Promise<boolean> {
   try {
     const result = await runGit(["check-ignore", "--quiet", "--", relative], {
@@ -101,6 +108,7 @@ async function isIgnoredSeed(sourceRoot: string, relative: string): Promise<bool
 }
 
 
+// A seed file failing to copy shouldn't sink the whole workspace, so clean up and carry on.
 async function tryCopySeedPath(source: string, destination: string): Promise<boolean> {
   try {
     await copySeedPath(source, destination);
@@ -131,6 +139,7 @@ interface CloneResult {
   readonly bytes: number;
 }
 
+// Platform tool first, since one cp does the whole tree in-kernel. Otherwise walk it ourselves.
 async function cloneTree(source: string, destination: string): Promise<CloneResult> {
   const native = await cloneWithPlatformTool(source, destination);
   if (native) return native;
@@ -139,6 +148,7 @@ async function cloneTree(source: string, destination: string): Promise<CloneResu
   return { mode: counters.copied ? "copy" : "reflink", files: counters.files, bytes: counters.bytes };
 }
 
+// -c on macOS and --reflink=always on Linux both fail outright rather than silently deep-copying.
 async function cloneWithPlatformTool(source: string, destination: string): Promise<CloneResult | undefined> {
   try {
     if (process.platform === "darwin") {
@@ -150,6 +160,7 @@ async function cloneWithPlatformTool(source: string, destination: string): Promi
       return { mode: "reflink", files: 0, bytes: 0 };
     }
   } catch {
+    // Might have written part of the tree before failing, so clear it before the fallback runs.
     await remove(destination);
   }
   return undefined;
@@ -176,18 +187,22 @@ async function cloneRecursively(
   }
   if (!info.isFile()) return;
   try {
+    // FICLONE_FORCE fails rather than falling back, so we can tell reflink from copy.
     await copyFile(source, destination, constants.COPYFILE_FICLONE_FORCE);
   } catch {
+    // Filesystem won't reflink, so the whole clone gets reported as a copy.
     counters.copied = true;
     await copyFile(source, destination);
   }
   if (process.platform !== "win32") await chmod(destination, info.mode).catch(() => undefined);
+  // Build tools compare mtimes, so a clone with fresh timestamps would trigger needless rebuilds.
   await utimes(destination, info.atime, info.mtime).catch(() => undefined);
   counters.files += 1;
   counters.bytes += info.size;
 }
 
 
+// Recreate the link rather than following it, or a cache full of links becomes a cache full of copies.
 async function copySymlink(source: string, destination: string): Promise<void> {
   const target = await readlink(source);
   if (process.platform !== "win32") {
@@ -195,6 +210,7 @@ async function copySymlink(source: string, destination: string): Promise<void> {
     return;
   }
   const followed = await stat(source).catch(() => undefined);
+  // Windows needs the link type up front, and junctions are the one kind that doesn't need admin.
   await symlink(target, destination, followed?.isDirectory() ? "junction" : "file");
 }
 

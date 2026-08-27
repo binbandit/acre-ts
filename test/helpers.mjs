@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -6,7 +6,9 @@ import { spawnSync } from "node:child_process";
 export const CLI = path.resolve("dist/cli.js");
 
 export async function fixture(name = "repo") {
-  const root = await mkdtemp(path.join(os.tmpdir(), "acre-test-"));
+  // realpath, because git reports worktree paths resolved and macOS puts tmpdir behind
+  // a /var -> /private/var symlink. Without this the fixture and the tool disagree.
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "acre-test-")));
   const home = path.join(root, "home");
   const remote = path.join(root, "remote.git");
   const repo = path.join(root, name);

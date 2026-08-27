@@ -23,23 +23,28 @@ export interface GcReport {
   readonly state: RepositoryState;
 }
 
+// `acre system repair`: throws away our record and rebuilds it from what git actually has.
 export async function repairRepositoryState(config: AcreConfig, repositoryInput: Repository): Promise<RepairReport> {
   const lock = await acquireLock(repositoryLockPath(config, repositoryInput));
   try {
+    // Let git tidy its own records first, so what we read next is already consistent.
     await pruneWorktrees(repositoryInput).catch(() => undefined);
     await repairWorktrees(repositoryInput).catch(() => undefined);
+    // Re-discover after the prune, since the worktree list we were handed is now out of date.
     const repository = await discoverRepository(repositoryInput.topLevel);
     let state = await loadRepositoryState(config, repository);
     const registered = new Set(repository.worktrees.map((worktree) => path.resolve(worktree.path)));
     const oldCount = state.slots.length + state.workspaces.length;
     state = {
       ...state,
+      // Drop anything git no longer knows about. Unlike reconcileState, repair really does delete.
       slots: state.slots.filter((slot) => registered.has(path.resolve(slot.path))),
       workspaces: state.workspaces.filter((workspace) => registered.has(path.resolve(workspace.path))),
     };
     let addedSlots = 0;
     let addedWorkspaces = 0;
 
+    // Then the other direction: adopt anything under our roots that we have no record of.
     for (const worktree of repository.worktrees) {
       if (isInside(slotsRoot(config, repository), worktree.path)
         && !state.slots.some((slot) => path.resolve(slot.path) === path.resolve(worktree.path))) {
@@ -91,6 +96,7 @@ export async function repairRepositoryState(config: AcreConfig, repositoryInput:
   }
 }
 
+// `acre system gc`: removes spare slots that are surplus to the pool size or simply too old.
 export async function gcRepository(config: AcreConfig, repositoryInput: Repository): Promise<GcReport> {
   const lock = await acquireLock(repositoryLockPath(config, repositoryInput));
   try {
@@ -98,8 +104,10 @@ export async function gcRepository(config: AcreConfig, repositoryInput: Reposito
     let state = await loadRepositoryState(config, repository);
     const idle = [...state.slots.filter((slot) => slot.status === "idle")]
       .sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+    // Most recently used survive up to maxSlots. Everything past that is a candidate.
     const retained = new Set(idle.slice(0, config.pool.maxSlots).map((slot) => slot.id));
     const retentionMs = config.pool.idleRetentionDays * 24 * 60 * 60_000;
+    // Age applies even to retained slots: a spare nobody has touched in a month is just disk.
     const candidates = idle.filter((slot) => !retained.has(slot.id) || ageMs(slot.lastUsedAt) > retentionMs);
     const removed: WorkspaceSlot[] = [];
     const skipped: { slot: WorkspaceSlot; reason: string }[] = [];
@@ -107,10 +115,12 @@ export async function gcRepository(config: AcreConfig, repositoryInput: Reposito
     for (const slot of candidates) {
       try {
         const status = await readStatus(slot.path);
+        // A spare shouldn't have changes in it. If it does, something is wrong and we leave it alone.
         if (status.dirty) { skipped.push({ slot, reason: "slot is dirty" }); continue; }
         await removeWorktree(repository, slot.path, false);
         removed.push(slot);
       } catch (error) {
+        // One slot refusing to go shouldn't stop the rest, so record it and move on.
         skipped.push({ slot, reason: error instanceof Error ? error.message : "removal failed" });
       }
     }
